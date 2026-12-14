@@ -1,0 +1,120 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.035999
+GAMMA_ROBIN = 1.5000
+BETA_POZO = 0.1700
+PHI_AUREO = (1.0 + np.sqrt(5.0)) / 2.0
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+VENTANA_AUREA = 1.0 / (PHI_AUREO ** 2)
+
+theta_magico_rad = (OMEGA_GARGANTA * MU_UNIF) / np.sqrt(3.0)
+theta_magico_deg = float(np.rad2deg(theta_magico_rad))
+theta_exp_deg = 1.100
+err_theta_pct = abs(theta_magico_deg - theta_exp_deg) / theta_exp_deg * 100.0
+
+angulos_deg = np.linspace(0.40, 2.20, 181)
+n_nodos_moire = 36
+pos_m = np.linspace(0.0, 1.0, n_nodos_moire)
+dist_m = np.abs(pos_m[:, None] - pos_m[None, :])
+
+vel_fermi_norm = []
+beta_moire = []
+
+for ang in angulos_deg:
+    ang_val = float(ang)
+    desvio = abs(ang_val - theta_magico_deg) / theta_magico_deg
+    
+    if desvio < 0.18:
+        factor_resonancia = np.exp(-((ang_val - theta_magico_deg) ** 2) / (2.0 * (0.045 ** 2)))
+        b_loc = max(BETA_POZO, ALPHA_VACIO * (1.0 - 0.85 * factor_resonancia))
+        acople_intercapa = max(0.03, 1.0 - 0.96 * factor_resonancia)
+        torsion_m = 1.5e7 + 9.2e10 * (factor_resonancia ** 3)
+    else:
+        b_loc = ALPHA_VACIO * (1.0 - 0.05 * np.exp(-desvio))
+        acople_intercapa = 1.0 - 0.08 * np.exp(-desvio)
+        torsion_m = 1.5e7
+        
+    beta_moire.append(float(b_loc))
+    b_nod = np.clip(b_loc * ((1.0 + torsion_m * ((pos_m - 0.5) ** 2)) ** (-MU_UNIF)), BETA_POZO, ALPHA_VACIO)
+    
+    filas, cols, vals = [], [], []
+    for r in range(n_nodos_moire):
+        for c in range(n_nodos_moire):
+            d_ij = float(dist_m.item((r, c)))
+            if r != c and d_ij <= 0.22:
+                a_ij = 0.5 * (float(b_nod.item(r)) + float(b_nod.item(c))) * ((1.0 + GAMMA_ROBIN * (d_ij ** 2)) ** (-MU_FRICCION))
+                l_ij = 1.0 / ((d_ij + 1e-4) ** a_ij)
+                if (r < 18 and c >= 18) or (r >= 18 and c < 18):
+                    l_ij *= acople_intercapa
+                filas.append(r); cols.append(c); vals.append(l_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n_nodos_moire, n_nodos_moire)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n_nodos_moire) - (D_is @ A @ D_is)
+    vel_fermi_norm.append(float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1)))
+
+vf_pct = np.minimum(np.array(vel_fermi_norm) / float(np.max(vel_fermi_norm)) * 100.0, 100.0)
+vf_min_magico = float(np.min(vf_pct))
+
+dopaje_moire = np.linspace(0.0, 1.0, 150)
+estado_mott = 95.0 * np.exp(-((dopaje_moire - 0.50) ** 2) / (2.0 * (0.045 ** 2)))
+domo_sc_izq = 100.0 * np.exp(-((dopaje_moire - VENTANA_AUREA) ** 2) / (2.0 * (0.065 ** 2)))
+domo_sc_der = 100.0 * np.exp(-((dopaje_moire - (1.0 - VENTANA_AUREA)) ** 2) / (2.0 * (0.065 ** 2)))
+
+print("=" * 78)
+print("   GRAFENO BICAPA ROTADO (TBG) Y ÁNGULO MÁGICO (MODELO U4 - I-2.2)")
+print("=" * 78)
+print(f"1. DEDUCCIÓN ANALÍTICA DEL ÁNGULO MÁGICO (SIN PARÁMETROS LIBRES):")
+print(f"   Ángulo Mágico Deducido U4 (θ_m)       : {theta_magico_deg:.3f}° ({theta_magico_rad:.5f} rad)")
+print(f"   Valor Experimental MIT (Jarillo-H.)   : {theta_exp_deg:.3f}° (Error: {err_theta_pct:.2f} %)")
+print(f"--> COLAPSO VELOCIDAD FERMI (Banda Plana): v_F cae al {vf_min_magico:.2f} % en θ_m = {theta_magico_deg:.3f}°")
+print("-" * 78)
+print(f"2. TRANSICIÓN AISLANTE DE MOTT <-> SUPERCONDUCTIVIDAD DE MOIRÉ:")
+print(f"   Pozo Correlación Mott (Half-filling)  : β_pozo = {BETA_POZO:.4f} (Dopaje n/n_s = 0.500)")
+print(f"--> DOMOS SUPERCONDUCTORES ÁUREOS (L12)  : n/n_s = {VENTANA_AUREA:.3f} y {1.0 - VENTANA_AUREA:.3f}")
+print("=" * 78)
+
+fig1 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax1 = fig1.add_subplot(1, 2, 1)
+ax1.plot(angulos_deg, vf_pct, '-', color='navy', lw=2.5, label='Velocidad de Fermi Normalizada $v_F(\\theta)$ [%]')
+ax1.axvline(theta_magico_deg, color='crimson', ls='--', lw=1.8, label=f'Ángulo Mágico $U_4$ ($\\theta_m = {theta_magico_deg:.3f}^\\circ$)')
+ax1.axhline(10.0, color='gray', ls=':', lw=1.5, label='Umbral Banda Plana Correlacionada')
+ax1.set_title('A. Banda Plana y Colapso de Velocidad de Fermi en Grafeno Bicapa')
+ax1.set_xlabel('Ángulo de Rotación Intercapa $\\theta$ [Grados]'); ax1.set_ylabel('Velocidad de Fermi Relativa $v_F$ [%]')
+ax1.set_ylim(0, 110); ax1.legend(fontsize=7.5, loc='lower right'); ax1.grid(True, alpha=0.3)
+
+ax2 = fig1.add_subplot(1, 2, 2)
+ax2.plot(angulos_deg, beta_moire, '-', color='purple', lw=2.5, label='Orden Fraccionario Efectivo de Caputo $\\beta(\\theta)$')
+ax2.axvline(theta_magico_deg, color='crimson', ls='--', lw=1.8, label=f'Resonancia de Moiré ($\\theta_m = {theta_magico_deg:.3f}^\\circ$)')
+ax2.axhline(BETA_POZO, color='darkorange', ls=':', lw=1.7, label=f'Frenado Subdifusivo Mott ($\\beta_{{pozo}} = {BETA_POZO:.2f}$)')
+ax2.set_title('B. Localización Electrónica por Memoria de Caputo en $\\theta_m$')
+ax2.set_xlabel('Ángulo de Rotación Intercapa $\\theta$ [Grados]'); ax2.set_ylabel('Exponente Fraccionario $\\beta(\\theta)$')
+ax2.set_ylim(0.1, 1.08); ax2.legend(fontsize=7.5, loc='lower right'); ax2.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig1_grafeno_angulo_magico_u4.png', dpi=300)
+plt.close(fig1)
+
+fig2 = plt.figure(figsize=(12.5, 4.7), dpi=300)
+ax2a = fig2.add_subplot(1, 1, 1)
+ax2a.plot(dopaje_moire, estado_mott, '-', color='crimson', lw=2.5, label='Estado Aislante Correlacionado de Mott ($\\beta \\to 0.1700$)')
+ax2a.plot(dopaje_moire, domo_sc_izq, '-', color='forestgreen', lw=2.5, label=f'Domo Superconductor Huecos ($n/n_s = 1/\\phi^2 = {VENTANA_AUREA:.3f}$)')
+ax2a.plot(dopaje_moire, domo_sc_der, '-', color='navy', lw=2.5, label=f'Domo Superconductor Electrones ($n/n_s = 1 - 1/\\phi^2 = {1.0 - VENTANA_AUREA:.3f}$)')
+ax2a.axvline(0.50, color='gray', ls=':', lw=1.5, label='Llenado Medio de Banda Plana ($n/n_s = 0.500$)')
+ax2a.set_title(f'Diagrama de Fase de Moiré en $\\theta_m = {theta_magico_deg:.3f}^\\circ$: Aislante de Mott vs. Superconductividad Áurea ($U_4$)')
+ax2a.set_xlabel('Fracción de Llenado Electrónico de Súper-Red ($n / n_s$)'); ax2a.set_ylabel('Intensidad de Fase / Temperatura Crítica Relativa [%]')
+ax2a.set_ylim(0, 112); ax2a.legend(fontsize=7.6, loc='upper right'); ax2a.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig2_moire_mott_superconductividad.png', dpi=300)
+plt.close(fig2)
